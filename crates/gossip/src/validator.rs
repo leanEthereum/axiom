@@ -236,6 +236,15 @@ impl<'a, 'b, P: Preset> GossipValidator<'a, 'b, P> {
             .with(aggregator_detail));
         }
         self.voted_block_is_valid(data.beacon_block_root)?;
+        // Timing needs no state, so it runs before the committees.
+        // An epoch outside the cached window costs a shuffle of the whole registry.
+        // A vote that names such an epoch is never timely, so it stops here instead.
+        self.vote_is_timely::<F>(
+            data,
+            now_ms,
+            "aggregate slot is from a future slot",
+            "aggregate epoch is not current or previous epoch",
+        )?;
 
         let mut state = self.head_state()?;
         let committees = state.compute_committees(data.target.epoch);
@@ -247,12 +256,6 @@ impl<'a, 'b, P: Preset> GossipValidator<'a, 'b, P> {
         if index.0 >= committees.committees_per_slot() {
             return Err(index_out_of_range);
         }
-        self.vote_is_timely::<F>(
-            data,
-            now_ms,
-            "aggregate slot is from a future slot",
-            "aggregate epoch is not current or previous epoch",
-        )?;
         let committee = committees
             .committee(data.slot, index)
             .ok_or(index_out_of_range)?
@@ -333,6 +336,13 @@ impl<'a, 'b, P: Preset> GossipValidator<'a, 'b, P> {
             }));
         }
         self.voted_block_is_valid(data.beacon_block_root)?;
+        // Timing needs no state, so it runs before the committees, as for aggregates.
+        self.vote_is_timely::<F>(
+            data,
+            now_ms,
+            "attestation slot is from a future slot",
+            "attestation epoch is not current or previous epoch",
+        )?;
 
         let mut state = self.head_state()?;
         let committees = state.compute_committees(data.target.epoch);
@@ -357,12 +367,6 @@ impl<'a, 'b, P: Preset> GossipValidator<'a, 'b, P> {
                 },
             ));
         }
-        self.vote_is_timely::<F>(
-            data,
-            now_ms,
-            "attestation slot is from a future slot",
-            "attestation epoch is not current or previous epoch",
-        )?;
         let committee = committees
             .committee(data.slot, committee_index)
             .unwrap_or_default();

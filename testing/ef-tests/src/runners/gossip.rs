@@ -395,3 +395,98 @@ impl<'c, P: Preset, F: SpecFork> GossipCase<'c, P, F> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axiom_gossip::{ChainView, Detail, GossipError, GossipValidator, Seen};
+    use axiom_types::{
+        CommitteeIndex, Epoch, Minimal, SubnetId,
+        phase0::{Attestation, BeaconState, SignedAggregateAndProof},
+    };
+
+    use super::GossipCase;
+    use crate::{Case, Vectors, forks::Phase0};
+
+    /// The case of a valid phase0 vote, or nothing when the vectors are absent.
+    fn valid_case(handler: &str) -> Option<Case> {
+        let path = format!("minimal/phase0/networking/{handler}/pyspec_tests/{handler}__valid");
+        Some(Case::new(Vectors::locate()?.consensus().join(path)))
+    }
+
+    #[test]
+    fn an_attestation_for_a_far_epoch_fails_its_timing_before_its_committee_index() {
+        let Some(case) = valid_case("gossip_beacon_attestation") else {
+            return;
+        };
+        let gossip = GossipCase::<Minimal, Phase0>::new(&case).unwrap();
+        let mut chain = gossip.replay().unwrap();
+        let mut view = ChainView::new(&mut chain.store, &chain.unimported, &chain.payload_statuses);
+        let mut seen = Seen::default();
+
+        // The valid vote is for a slot of epoch 0, seen at 6500 ms on subnet 2.
+        let mut attestation = case
+            .ssz::<Attestation<Minimal>>(
+                "attestation_0x95ead78cac17b61270ce060c01150f1715570180c06e9b169636b7b840be3d7f",
+            )
+            .unwrap();
+        // It now names epoch 1000, outside the cached window, and committee 63.
+        // The 64 validators of the case give two committees per slot.
+        attestation.data.target.epoch = Epoch(1000);
+        attestation.data.index = CommitteeIndex(63);
+
+        // The target epoch is not the slot's, so the timing rule rejects the vote.
+        // The committee index is never read, so no committees of epoch 1000 are computed.
+        let verdict = GossipValidator::new(&mut view, &mut seen)
+            .beacon_attestation::<BeaconState<Minimal>>(&attestation, 6500, SubnetId(2));
+        assert_eq!(
+            verdict,
+            Err(
+                GossipError::reject("attestation epoch does not match target epoch").with(
+                    Detail::Epoch {
+                        epoch: Epoch(1000),
+                        reference: Epoch(0),
+                    }
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn an_aggregate_for_a_far_epoch_fails_its_timing_before_its_committee_index() {
+        let Some(case) = valid_case("gossip_beacon_aggregate_and_proof") else {
+            return;
+        };
+        let gossip = GossipCase::<Minimal, Phase0>::new(&case).unwrap();
+        let mut chain = gossip.replay().unwrap();
+        let mut view = ChainView::new(&mut chain.store, &chain.unimported, &chain.payload_statuses);
+        let mut seen = Seen::default();
+
+        // The valid aggregate is for a slot of epoch 0, seen at 6500 ms.
+        let mut signed = case
+            .ssz::<SignedAggregateAndProof<Minimal>>(
+                "aggregate_0x718971945e061c7b00d30d6a1dcdcf3133b96454aba97641e26de81b1cb14982",
+            )
+            .unwrap();
+        // It now names epoch 1000, outside the cached window, and committee 63.
+        // The 64 validators of the case give two committees per slot.
+        let data = &mut signed.message.aggregate.data;
+        data.target.epoch = Epoch(1000);
+        data.index = CommitteeIndex(63);
+
+        // The target epoch is not the slot's, so the timing rule rejects the aggregate.
+        // The committee index is never read, so no committees of epoch 1000 are computed.
+        let verdict = GossipValidator::new(&mut view, &mut seen)
+            .aggregate_and_proof::<BeaconState<Minimal>>(&signed, 6500);
+        assert_eq!(
+            verdict,
+            Err(
+                GossipError::reject("attestation epoch does not match target epoch").with(
+                    Detail::Epoch {
+                        epoch: Epoch(1000),
+                        reference: Epoch(0),
+                    }
+                )
+            )
+        );
+    }
+}
